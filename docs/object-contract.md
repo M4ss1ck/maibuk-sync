@@ -12,10 +12,10 @@ MUST follow this contract.
 |-------|-----------|---------|
 | `user` | yes | Owner relation (auth). |
 | `app_name` | yes | Owning app id (e.g. `maibuk`). Set on every write. |
-| `kind` | yes | Object type. maibuk: `book`, `note`, `canvas`, `version`, `metric`. |
+| `kind` | yes | Object type. maibuk: `book`, `note`, `canvas`, `presentation`, `media`, `version`, `metric`. |
 | `key` | yes | Dedup/upsert identity within `(user, app_name, kind)`. |
 | `group` | yes | Optional secondary filter. maibuk: set on `version` (= bookId) only. |
-| `checksum` | yes | Content hash for change detection without download. |
+| `checksum` | yes | Content hash for change detection without download. `media` is the exception: see below. |
 | `deleted` | yes | Soft-delete flag. |
 | `meta` | ENCRYPTED | Opaque descriptive metadata (names, counts, timestamps...). |
 | `content` | ENCRYPTED | Opaque payload blob (<=50MB), optional. |
@@ -37,6 +37,8 @@ MUST follow this contract.
 | `book` | book id | unset | yes | Whole book snapshot (book + chapters). |
 | `note` | note id | unset | yes | Whole note snapshot. |
 | `canvas` | canvas id | unset | yes | Whole canvas document (nodes, edges, embedded images). |
+| `presentation` | presentation id | unset | yes | Whole presentation document (slides, builds, transitions, notes). Media is referenced by `media` key, never embedded. |
+| `media` | random UUID | unset | no; tombstone and restore only | One file a presentation uses: a picture, GIF, video, or audio. |
 | `version` | version id | book id | no (rule 3); tombstone only | Book version snapshot. |
 | `metric` | client row id | unset | no (rule 3) | Writing metric row (in `meta`). |
 
@@ -48,6 +50,23 @@ MUST follow this contract.
 - Note references inside a canvas point at `note` keys. Deleting a note never rewrites canvases; the reference is kept and shown as missing.
 - Embedded images can make a canvas several MB. The 50MB `content` limit (`pb_migrations/007_objects.js`) applies unchanged; clients do not cap size themselves and surface the server's rejection as a sync error.
 - Deleting a canvas follows rule 4 (`deleted = true`).
+
+### `presentation`
+
+- One object per presentation, synced as a whole document: a concurrent edit on two devices is a whole-presentation conflict, never a per-slide merge.
+- The pin and the edit date are not part of `checksum`.
+- The payload carries its own `schemaVersion`. A client that pulls a presentation with a newer `schemaVersion` than it understands stores it unchanged and read-only, and never pushes it back.
+- A client uploads the `media` a presentation references before it pushes the presentation. A reference whose `media` is missing is kept and shown as missing.
+- Deleting a presentation follows rule 4 (`deleted = true`).
+
+### `media`
+
+- `key` is a random UUID made on the device that added the file. `checksum` repeats the key. Neither is ever derived from the content: both are plaintext, and a content hash would let the server recognize a known file.
+- A file never changes. A different file is a new object, so each file uploads once.
+- The decrypted `content` is one byte with the length of the MIME type, the MIME type in UTF-8, then the bytes of the file. The server sees the size and nothing else about it.
+- A file that does not fit the 50MB `content` limit once encrypted stays on the device that added it. The other devices show it as missing.
+- A client that holds a file the server lacks, or has as `deleted`, uploads it again when a live presentation references it. For a deleted row that is an update (rule 4).
+- A client tombstones a `media` object only after a complete two-way sync in which it holds every live presentation exactly as the server does, none of them references the file, and the object is older than 24 hours. The delay protects a file whose presentation another device has yet to push.
 
 ### `version`
 
